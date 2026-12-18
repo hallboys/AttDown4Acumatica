@@ -193,6 +193,7 @@ attdown run --config config.yaml                # Run all jobs
 attdown run --config config.yaml --dry-run      # Plan, don't download
 attdown run --config config.yaml --job Bill     # Only one job
 attdown entities --config config.yaml           # List entities with Files
+attdown --profile sbx serve                     # Upgrade sandbox only (see "Upgrade sandbox")
 ```
 
 On binary installs, replace `attdown` with the filename you downloaded (e.g. `./attdown-macos-arm64`, `./attdown-linux-x64`, or `.\attdown-windows-x64.exe`).
@@ -260,6 +261,74 @@ Every successful download is recorded in a SQLite DB:
 
 Re-runs skip files already marked `ok`. For local sinks, the skip is automatically revoked if the file has been deleted on disk. The run page shows the checkpoint path; delete it for a clean slate, or tick **Force re-download** on the job form to bypass for one run.
 
+## Upgrade sandbox
+
+Before each Acumatica upgrade, Acumatica builds an upgrade sandbox: a copy of the live site on the new version. The `sbx` profile points AttDown at that sandbox so its attachment reads can be re-tested every upgrade cycle.
+
+**Current cycle (26R2):**
+- Host `https://hallboys-sandbox-26-2.acumatica.com`, build 26.200.0334, serving `Default/25.200.001`.
+- It is a copy of the live site taken on 2026-11-06.
+- Test in its **`TEST260606`** tenant only. That tenant's data is Production as of about 2026-06-05.
+- Anything created in Acumatica after 2026-11-06 (records, connected apps, users) is not in the sandbox.
+
+> **Read-only, and it must stay that way.** All tenants, live and sandbox, share one attachment store (Azure Blob). Deleting an attachment in the sandbox deletes the production file. AttDown only sends `GET`s to Acumatica, apart from the OAuth token, login and logout calls. `tests/test_profile.py::test_acumatica_access_is_read_only` fails if a write or delete call is added.
+>
+> The same applies to people testing by hand: never delete an attachment in the sandbox UI. Attachments are often regulated material (W-9s, contracts). Decisions about handling them, including how long downloaded copies may be kept, belong with the responsible officer.
+
+### What the `sbx` profile does
+
+Select it with `attdown --profile sbx …` or `ATTDOWN_PROFILE=sbx`.
+
+- **Env file.** Loads `.env.sbx` instead of `.env`. `ATTDOWN_ENV_FILE` still wins if it is set.
+- **Host guard.** Refuses to start unless `ACU_URL` is `https://` on an allowlisted sandbox host.
+  - The allowlist is `ACU_SANDBOX_HOSTS`, or the built-in default (`hallboys-sandbox-26-2.acumatica.com`).
+  - The live host `hallboys.acumatica.com` is always refused, even if it is listed.
+- **Tenant guard.** Refuses any tenant whose name doesn't start with `TEST`.
+  - The tenant is read from the connected app's client ID: SM303010 client IDs have the form `<GUID>@<Tenant>`. For session-cookie auth in `config.yaml`, it is read from `company`.
+  - If `ACU_TENANT` is set, it must match.
+- **Host pin.** Every request, including absolute file `href`s, must go to the sandbox host. Anything else is refused.
+- **Separate output.** The web UI shows an amber `UPGRADE SANDBOX · host · tenant` banner. The job form defaults to `~/Downloads/attdown-sbx`, so sandbox files and their checkpoint never mix with live downloads.
+
+The guard runs at startup for `serve`, `run` and `entities`, and again on every web request.
+
+### Setup (once per upgrade cycle)
+
+1. **Find out whether a connected app exists in the sandbox's `TEST260606`.** Open Integration → Connected Applications (SM303010) in that tenant.
+   - The sandbox is a copy, so an AttDown app that existed in live `TEST260606` before 2026-11-06 is already there, with the same client ID.
+   - If none exists, create one: OAuth 2.0 Flow = **Authorization Code**, redirect URI `http://localhost:8080/oauth/callback` (exactly).
+   - Copy the full client ID, including `@TEST260606`, and the secret if you added one.
+2. **Check the user.** The person signing in must exist in the sandbox's `TEST260606` and have access to the screens behind the entities being tested. Users created after 2026-11-06 are missing.
+3. **Create `.env.sbx`.** Copy the example: `cp .env.sbx.example .env.sbx` (it's gitignored). Then fill in:
+   - `ACU_CLIENT_ID`: the full `<GUID>@TEST260606`;
+   - `ACU_CLIENT_SECRET`: only if the app has one;
+   - `SESSION_SECRET`: from `attdown gen-secret`.
+
+   Keep `ACU_URL`, `ACU_TENANT=TEST260606` and `ACU_ENDPOINT=Default/25.200.001` as given.
+4. **Start it:** `attdown --profile sbx serve`. On binary installs: `./attdown-macos-arm64 --profile sbx serve`.
+   - The amber sandbox banner should show.
+   - A refusal message instead means `.env.sbx` points somewhere the guard doesn't allow. Fix the file; don't loosen the guard.
+5. **Read check: sandbox vs live `TEST260606`.**
+   1. Pick 3–5 records that have attachments and were created **before 2026-11-06**. Records dated before 2026-06-05 are the safest choice, since they exist in both tenants.
+   2. **Sandbox run.** Under `--profile sbx`, run one job with a match list on those records. Use the default path template `{entity}/{id}/{filename}`, and let the output default to `~/Downloads/attdown-sbx`.
+   3. Stop the server. Both runs use port 8080, the same redirect and the same session cookie, so run them one after the other and log out between them.
+   4. **Live run.** Start it with the default profile and a `.env` for **live `TEST260606`**: the live host and live `TEST260606`'s own connected app. Never use the live `Production` tenant. Run the same job, with the same entity, match list, path template and endpoint version, into a different folder such as `~/Downloads/attdown`.
+   5. Compare file counts and names. Record GUIDs are copied with the site, so the paths should line up:
+      ```bash
+      diff <(cd ~/Downloads/attdown-sbx && find . -type f ! -name '.attdown-state*' | sort) \
+           <(cd ~/Downloads/attdown     && find . -type f ! -name '.attdown-state*' | sort)
+      ```
+      No output means the same files on both sides. The run pages also show per-run counts (records, queued, done, failed).
+6. **Expect one known difference.** Storage is shared, so files created after 2026-11-06 may still show in the sandbox, while their records do not. Count a mismatch only for records and files that predate 2026-11-06. Anything else (a missing pre-copy file, a renamed file, a run that fails on the new version) is a finding to report.
+7. **Clean up the local copies** as the responsible officer directs. Never delete anything in Acumatica.
+
+### Next upgrade cycle
+
+- Set `ACU_SANDBOX_HOSTS` to the new sandbox host (or update `DEFAULT_SANDBOX_HOSTS` in `src/attdown/profile.py`).
+- Update `ACU_URL`, `ACU_TENANT`, the client ID's `@Tenant` and `ACU_ENDPOINT` in `.env.sbx`.
+- Repeat the setup above, using the new copy date in place of 2026-11-06.
+
+The profile name `sbx` stays the same every cycle.
+
 ## Deployments
 
 | Mode | Where it runs | Folder picker | Notes |
@@ -284,7 +353,10 @@ For remote deployments, disable the filesystem browser with `ATTDOWN_FS_BROWSER=
 | `OUTPUT_URI` | Default download destination | `file://~/Downloads/attdown` |
 | `CHECKPOINT_URI` | SQLite path | auto |
 | `ATTDOWN_FS_BROWSER` | `off` hides folder picker | `on` |
-| `ATTDOWN_ENV_FILE` | Alternate `.env` path | `./.env` |
+| `ATTDOWN_ENV_FILE` | Alternate `.env` path | `./.env` (`./.env.sbx` under `--profile sbx`) |
+| `ATTDOWN_PROFILE` | `default` or `sbx` (same as `--profile`) | `default` |
+| `ACU_TENANT` | sbx: declared tenant; must match the client ID's `@Tenant` and start with `TEST` | — |
+| `ACU_SANDBOX_HOSTS` | sbx: comma-separated allowlist of sandbox hosts | `hallboys-sandbox-26-2.acumatica.com` |
 | `HTTPS_ONLY` | `Secure` flag on session cookie | `false` |
 
 ## Contributing

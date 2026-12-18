@@ -15,6 +15,7 @@ from tenacity import (
     wait_exponential,
 )
 
+from attdown import profile
 from attdown.auth import Authenticator
 
 
@@ -70,6 +71,9 @@ class AcumaticaClient:
         self.base_url = base_url.rstrip("/")
         self.endpoint = endpoint.strip("/")
         self.auth = auth
+        # sbx profile: every request must stay on the configured sandbox host,
+        # including absolute file hrefs. None under the default profile.
+        self._pinned_host = profile.pinned_host(self.base_url)
         self._http = httpx.AsyncClient(
             base_url=self.base_url,
             verify=verify,
@@ -91,7 +95,18 @@ class AcumaticaClient:
     def _entity_root(self) -> str:
         return f"/entity/{self.endpoint}"
 
+    def _check_pin(self, url: str) -> None:
+        if not self._pinned_host:
+            return
+        target = httpx.URL(url)
+        if target.is_absolute_url and target.netloc.decode().lower() != self._pinned_host:
+            raise profile.ProfileError(
+                f"sbx profile: refusing request to {target.host!r}; "
+                f"pinned to {self._pinned_host!r}."
+            )
+
     async def _request(self, method: str, url: str, **kw: Any) -> httpx.Response:
+        self._check_pin(url)
         async for attempt in AsyncRetrying(
             stop=stop_after_attempt(5),
             wait=wait_exponential(multiplier=1, min=1, max=30),

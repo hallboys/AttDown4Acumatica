@@ -13,6 +13,11 @@ Env vars required:
     ACU_ENDPOINT         default "Default/24.200.001"
     SESSION_SECRET       any long random string; signs the session cookie
 
+Optional:
+    ATTDOWN_PROFILE      "sbx" pins the app to an upgrade-sandbox host and a
+                         TEST* tenant (see attdown.profile); ACU_TENANT and
+                         ACU_SANDBOX_HOSTS feed that check.
+
 For headless/cron runs, use the CLI (attdown run) with client-credentials
 auth configured in config.yaml — that path doesn't touch this module.
 """
@@ -34,6 +39,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from starlette.middleware.sessions import SessionMiddleware
 
+from attdown import profile
 from attdown.auth import AuthorizationCodeAuth, _TokenBag
 from attdown.checkpoint import Checkpoint
 from attdown.client import AcumaticaClient
@@ -82,7 +88,7 @@ def _cfg() -> AcumaticaConfig:
             f"or set ATTDOWN_ENV_FILE=/path/to/.env. "
             f"Configure the Connected Application in Acumatica → SM303010."
         )
-    return AcumaticaConfig(
+    cfg = AcumaticaConfig(
         base_url=url,
         endpoint=os.environ.get("ACU_ENDPOINT", "Default/24.200.001"),
         auth=OAuthAuthCode(
@@ -91,6 +97,19 @@ def _cfg() -> AcumaticaConfig:
             client_secret=os.environ.get("ACU_CLIENT_SECRET"),
             redirect_uri=redirect,
         ),
+    )
+    # sbx profile: refuse any non-sandbox host or non-TEST tenant. Runs on every
+    # call so nothing (login redirect, token refresh, job) can skip it.
+    profile.enforce(cfg)
+    return cfg
+
+
+# Fail at startup, not at first request, when the sbx profile is misconfigured.
+if profile.is_sbx():
+    _sbx_cfg = _cfg()
+    templates.env.globals["sbx_banner"] = (
+        f"UPGRADE SANDBOX · {profile.pinned_host(_sbx_cfg.base_url)} · "
+        f"{profile.tenant_from_client_id(_sbx_cfg.auth.client_id)}"  # type: ignore[union-attr]
     )
 
 
@@ -613,13 +632,16 @@ async def api_entities_refresh(
 
 def _default_download_dir() -> Path:
     """Pick a sensible default output folder on the server host.
-    Order: ~/Downloads/attdown → ~/attdown-downloads → $CWD/downloads."""
+    Order: ~/Downloads/attdown → ~/attdown-downloads → $CWD/downloads.
+    Under the sbx profile each name gets an `-sbx` suffix, so sandbox files and
+    their checkpoint never mix with live ones (same record GUIDs, same file ids)."""
+    sfx = "-sbx" if profile.is_sbx() else ""
     home = Path.home()
-    candidates = [home / "Downloads" / "attdown", home / "attdown-downloads"]
+    candidates = [home / "Downloads" / f"attdown{sfx}", home / f"attdown{sfx}-downloads"]
     for c in candidates:
         if c.parent.is_dir():  # e.g. ~/Downloads exists on macOS/Windows
             return c
-    return Path.cwd() / "downloads"
+    return Path.cwd() / f"downloads{sfx}"
 
 
 def _fallback_browse_dir() -> Path:
