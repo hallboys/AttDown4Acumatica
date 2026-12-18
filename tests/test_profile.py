@@ -152,7 +152,8 @@ def test_web_starts_on_sandbox_with_banner():
     assert proc.returncode == 0, proc.stderr
     banner, folder = proc.stdout.strip().splitlines()
     assert SBX_HOST in banner and "TEST260606" in banner
-    assert folder.endswith("-sbx")
+    # ~/Downloads/attdown-sbx, ~/attdown-sbx-downloads or ./downloads-sbx (no ~/Downloads on CI)
+    assert "-sbx" in folder
 
 
 def test_cli_refuses_non_test_tenant(tmp_path, monkeypatch):
