@@ -16,6 +16,9 @@
       <a href="/oauth/logout" class="text-sm hover:underline">Log out</a>
     {% endif %}
   </nav>
+  {% if sbx_banner %}
+    <div class="bg-amber-400 text-amber-950 text-sm font-semibold text-center px-6 py-1">{{ sbx_banner }}</div>
+  {% endif %}
   <main class="max-w-5xl mx-auto p-6">
     {% block body %}{% endblock %}
   </main>

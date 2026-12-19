@@ -36,6 +36,7 @@ src/attdown/
 ├── __main__.py          # `python -m attdown` entry
 ├── cli.py               # Typer CLI; loads .env; dispatches to serve/run/entities
 ├── config.py            # Pydantic models (AppConfig, JobConfig, MatchConfig, *Auth)
+├── profile.py           # Run profiles: default | sbx (upgrade-sandbox host+tenant guard)
 ├── auth.py              # OAuth client-creds, auth-code+PKCE, session-cookie
 ├── client.py            # Acumatica REST client: paging, retry, swagger, downloads
 ├── match.py             # CSV reader + OData OR-chain builder with chunking
@@ -176,6 +177,9 @@ Users need to configure these *in Acumatica*:
 | `ATTDOWN_FS_BROWSER` | `off` disables the folder picker (remote deploys) |
 | `ATTDOWN_ENV_FILE` | Alternate path to `.env` |
 | `HTTPS_ONLY` | `true` sets `Secure` on the session cookie |
+| `ATTDOWN_PROFILE` | `default` or `sbx`; same as `attdown --profile`. `sbx` loads `.env.sbx` |
+| `ACU_TENANT` | sbx only: declared tenant; must equal the client ID's `@Tenant`, and be `Production` (sandbox host only) or start with `TEST` |
+| `ACU_SANDBOX_HOSTS` | sbx only: comma-separated sandbox host allowlist (replaces the default) |
 | `UI_USER` / `UI_PASS` | Legacy Basic auth — unused since OAuth landed; do not re-introduce |
 
 ## Dev setup
@@ -222,6 +226,12 @@ uvicorn attdown.web.app:app --reload --host 127.0.0.1 --port 8080
 
 ## What NOT to change without thinking
 
+- **Read-only against Acumatica.** Only `GET`s, apart from the OAuth token, login and logout calls.
+  - `test_acumatica_access_is_read_only` enforces it.
+  - Attachments live in a blob store shared by every tenant, live and sandbox, so a delete path is a production-data incident.
+  - Any decision about handling attachments belongs with the responsible officer.
+- **sbx guard** (`profile.enforce` in `_cfg()`, CLI `_enforce_profile`, client host pin). Don't loosen it to get a sandbox run working; fix `.env.sbx`.
+
 - **Progress snapshot per emit** — the shared-reference race bit us. Keep
   `_emit()` constructing a new `Progress` per call.
 - **Files casing** — `rec.get("files") or rec.get("Files")` — do not delete
@@ -237,6 +247,21 @@ uvicorn attdown.web.app:app --reload --host 127.0.0.1 --port 8080
 - **CSRF dependency** on `/job/run`, `/api/match/preview`,
   `/api/entities/refresh`, `/api/fs/mkdir` — if you add a new state-changing
   POST, add `_csrf: None = Depends(require_csrf)` to it.
+
+## Upgrade sandbox (`sbx` profile)
+
+Standing profile for re-testing reads on each Acumatica upgrade sandbox (README
+"Upgrade sandbox" has the numbered setup and the sandbox-vs-live read check).
+
+- `src/attdown/profile.py` holds the guard. Under `sbx`:
+  - the host must be in `ACU_SANDBOX_HOSTS`, or in `DEFAULT_SANDBOX_HOSTS`, and must be `https`;
+  - production hosts are always refused;
+  - the tenant comes from the client ID's `@Tenant` suffix (or `company` for session auth) and must be `Production` or start with `TEST`;
+  - `Production` is allowed only because the host already passed the sandbox-host check. A SaaS sandbox keeps live's tenant name, client IDs and usernames, so the host pin is the only thing separating sandbox `Production` from live `Production` (same rule as hbh-app-kit D37). Never relax the host checks;
+  - `ACU_TENANT`, if set, must match.
+- `AcumaticaClient` pins every request to the sandbox host under `sbx`, including absolute file hrefs.
+- The CLI's `--profile` callback picks `.env.sbx`. `serve`, `run` and `entities` refuse at startup. The web app checks again at import and in every `_cfg()` call.
+- All tenants (live and sandbox) share one Azure Blob attachment store. A delete in the sandbox deletes the production file.
 
 ## Known limitations / future work
 

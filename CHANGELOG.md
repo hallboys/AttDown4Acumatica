@@ -4,6 +4,30 @@ All notable changes to AttDown4Acumatica are tracked here. Format is loosely
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the project follows
 semver.
 
+## [Unreleased]
+
+### Added
+
+- **`sbx` profile for Acumatica upgrade sandboxes.** Select it with `attdown --profile sbx …` or
+  `ATTDOWN_PROFILE=sbx`. It loads `.env.sbx`; `.env.sbx.example` has placeholders only.
+  - It refuses any host not on the sandbox allowlist (`ACU_SANDBOX_HOSTS`, default
+    `hallboys-sandbox-26-2.acumatica.com`), and always refuses production.
+  - It accepts the sandbox's `Production` tenant (only on an allowlisted sandbox host) or a `TEST*`
+    tenant, and refuses any other. The tenant is taken from the client ID's `@Tenant` suffix and
+    cross-checked against `ACU_TENANT`. The sandbox's `Production` keeps live's tenant name and
+    client IDs, so the host check is what keeps it off live.
+  - The 26R2 cycle targets the sandbox's own `Production` tenant (data as of 2026-11-06), moved from
+    `TEST260606` on 2026-12-18.
+  - It pins every request to the sandbox host.
+  - The web UI shows a sandbox banner and defaults its downloads to `~/Downloads/attdown-sbx`.
+  - The README has a new "Upgrade sandbox" section with setup steps and a sandbox-vs-live read check.
+- **Read-only regression test.** It fails if any code path sends a non-`GET` to Acumatica other than
+  the OAuth token, login and logout calls.
+
+### Changed
+
+- `.gitignore` now ignores every `.env.*` file except `*.example`.
+
 ## [0.2.1] — 2026-04-22
 
 Usability release for non-technical users on the prebuilt binary path.

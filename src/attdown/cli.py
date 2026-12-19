@@ -13,17 +13,26 @@ from rich.table import Table
 from attdown import auth as auth_module
 from attdown.checkpoint import Checkpoint
 from attdown.client import AcumaticaClient
-from attdown.config import AppConfig
+from attdown.config import AcumaticaConfig, AppConfig
 from attdown.downloader import Downloader
 from attdown.sinks import Sink
 
 
 import sys
 
+from attdown import profile as profile_module
 
-def _load_dotenv() -> str | None:
-    """Load .env from CWD (or ATTDOWN_ENV_FILE). Returns the path loaded, or None."""
-    path = Path(os.environ.get("ATTDOWN_ENV_FILE", ".env"))
+
+def _env_file_for(profile: str) -> Path:
+    """ATTDOWN_ENV_FILE wins; otherwise `.env` (default) or `.env.<profile>`."""
+    explicit = os.environ.get("ATTDOWN_ENV_FILE")
+    if explicit:
+        return Path(explicit)
+    return Path(".env") if profile == "default" else Path(f".env.{profile}")
+
+
+def _load_dotenv(path: Path) -> str | None:
+    """Load an env file without overriding vars already set. Returns the path loaded."""
     if not path.is_file():
         return None
     try:
@@ -41,17 +50,31 @@ def _load_dotenv() -> str | None:
     return str(path.resolve())
 
 
-_dotenv_loaded = _load_dotenv()
-if _dotenv_loaded:
-    print(f"[attdown] loaded env from {_dotenv_loaded}", file=sys.stderr)
-else:
-    _tried = Path(os.environ.get("ATTDOWN_ENV_FILE", ".env")).resolve()
-    print(
-        f"[attdown] no .env found at {_tried} "
-        "(set ATTDOWN_ENV_FILE=/path/to/.env, or run from the directory containing .env, "
-        "or export the vars in your shell)",
-        file=sys.stderr,
-    )
+def _bootstrap_env(profile: str) -> None:
+    # Pin a non-default profile before the env file loads (load never overrides).
+    # Under "default" leave it unset, so an env file saying ATTDOWN_PROFILE=sbx
+    # still switches the guard on.
+    if profile != "default":
+        os.environ["ATTDOWN_PROFILE"] = profile
+    path = _env_file_for(profile)
+    loaded = _load_dotenv(path)
+    if loaded:
+        print(f"[attdown] loaded env from {loaded}", file=sys.stderr)
+    else:
+        print(
+            f"[attdown] no env file found at {path.resolve()} "
+            "(set ATTDOWN_ENV_FILE=/path/to/.env, or run from the directory containing it, "
+            "or export the vars in your shell)",
+            file=sys.stderr,
+        )
+    # An env file may itself say ATTDOWN_PROFILE=sbx; validate whatever is now active.
+    try:
+        active = profile_module.active_profile()
+    except profile_module.ProfileError as e:
+        print(f"[attdown] {e}", file=sys.stderr)
+        raise typer.Exit(2) from None
+    if active != "default":
+        print(f"[attdown] profile: {active}", file=sys.stderr)
 
 
 app = typer.Typer(
@@ -59,6 +82,26 @@ app = typer.Typer(
     help="AttDown4Acumatica — bulk download attachments from any Acumatica entity.",
 )
 console = Console()
+
+
+@app.callback()
+def main(
+    profile: str = typer.Option(
+        "default", "--profile", "-p", envvar="ATTDOWN_PROFILE",
+        help="default | sbx. sbx loads .env.sbx and refuses any non-sandbox host, "
+             "or a tenant other than Production or TEST*.",
+    ),
+) -> None:
+    """AttDown4Acumatica — bulk download attachments from any Acumatica entity."""
+    _bootstrap_env(profile.strip().lower() or "default")
+
+
+def _enforce_profile(cfg: AcumaticaConfig) -> None:
+    try:
+        profile_module.enforce(cfg)
+    except profile_module.ProfileError as e:
+        console.print(f"[red]{e}[/red]")
+        raise typer.Exit(2) from None
 
 
 @app.command("gen-secret")
@@ -81,6 +124,7 @@ def run(
 ) -> None:
     """Run all jobs in the config file."""
     cfg = AppConfig.load(config)
+    _enforce_profile(cfg.acumatica)
     asyncio.run(_run(cfg, dry_run=dry_run, only=only))
 
 
@@ -91,6 +135,7 @@ def entities(
 ) -> None:
     """List entities in the configured endpoint. By default only those with a Files sub-entity."""
     cfg = AppConfig.load(config)
+    _enforce_profile(cfg.acumatica)
     asyncio.run(_entities(cfg, with_files=with_files))
 
 
@@ -105,6 +150,15 @@ def serve(
     import time
     import uvicorn
     import webbrowser
+
+    # sbx: fail before binding the port if the env targets anything but the sandbox.
+    if profile_module.is_sbx():
+        try:
+            from attdown.web.app import _cfg
+            _cfg()
+        except RuntimeError as e:  # ProfileError is a RuntimeError
+            console.print(f"[red]{e}[/red]")
+            raise typer.Exit(2) from None
 
     if open_browser:
         # Delay slightly so uvicorn has bound the socket before the browser hits it.
