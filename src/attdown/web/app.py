@@ -14,8 +14,8 @@ Env vars required:
     SESSION_SECRET       any long random string; signs the session cookie
 
 Optional:
-    ATTDOWN_PROFILE      "sbx" pins the app to an upgrade-sandbox host and a
-                         TEST* tenant (see attdown.profile); ACU_TENANT and
+    ATTDOWN_PROFILE      "sbx" pins the app to an upgrade-sandbox host, on its
+                         Production or a TEST* tenant (see attdown.profile); ACU_TENANT and
                          ACU_SANDBOX_HOSTS feed that check.
 
 For headless/cron runs, use the CLI (attdown run) with client-credentials
@@ -98,8 +98,9 @@ def _cfg() -> AcumaticaConfig:
             redirect_uri=redirect,
         ),
     )
-    # sbx profile: refuse any non-sandbox host or non-TEST tenant. Runs on every
-    # call so nothing (login redirect, token refresh, job) can skip it.
+    # sbx profile: refuse any non-sandbox host, or a tenant other than Production
+    # or TEST*. Runs on every call so nothing (login redirect, token refresh, job)
+    # can skip it.
     profile.enforce(cfg)
     return cfg
 

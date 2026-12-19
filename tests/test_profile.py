@@ -23,7 +23,7 @@ PROD_URL = "https://hallboys.acumatica.com"
 SRC = Path(__file__).resolve().parents[1] / "src" / "attdown"
 
 
-def _cfg(url: str = SBX_URL, client_id: str = "abc-123@TEST260606", **auth) -> AcumaticaConfig:
+def _cfg(url: str = SBX_URL, client_id: str = "abc-123@Production", **auth) -> AcumaticaConfig:
     a = {"type": "oauth_auth_code", "client_id": client_id,
          "redirect_uri": "http://localhost:8080/oauth/callback"}
     a.update(auth)
@@ -46,10 +46,18 @@ def test_tenant_from_client_id():
     assert profile.tenant_from_client_id(None) is None
 
 
-def test_sbx_accepts_sandbox_host_and_test_tenant():
-    assert profile.check_sbx_target(_cfg(), "TEST260606") == (SBX_HOST, "TEST260606")
+def test_sbx_accepts_sandbox_host_and_production_tenant():
+    # The sandbox copy's own Production tenant: the current sbx target.
+    assert profile.check_sbx_target(_cfg(), "Production") == (SBX_HOST, "Production")
     # ACU_TENANT is optional; the client ID suffix alone is enough.
-    assert profile.check_sbx_target(_cfg())[1] == "TEST260606"
+    assert profile.check_sbx_target(_cfg())[1] == "Production"
+    # Case-insensitive, as Acumatica tenant login names are.
+    assert profile.check_sbx_target(_cfg(client_id="x@production"))[1] == "production"
+
+
+def test_sbx_still_accepts_test_tenants_on_sandbox():
+    cfg = _cfg(client_id="abc-123@TEST260606")
+    assert profile.check_sbx_target(cfg, "TEST260606") == (SBX_HOST, "TEST260606")
     # Trailing slash and case don't matter.
     assert profile.check_sbx_target(_cfg(url=SBX_URL.upper() + "/"))[0] == SBX_HOST
 
@@ -58,13 +66,19 @@ def test_sbx_accepts_sandbox_host_and_test_tenant():
     "url, client_id, tenant, needle",
     [
         (PROD_URL, "x@TEST260606", None, "production host"),
+        # Same tenant name, client ID and user as live: only the host separates them.
+        (PROD_URL, "x@Production", "Production", "production host"),
+        (f"https://{SBX_HOST.upper()}.", "x@Production", None, "not an allowlisted"),
+        ("https://other.acumatica.com", "x@Production", None, "not an allowlisted"),
         ("https://other.acumatica.com", "x@TEST260606", None, "not an allowlisted"),
         (f"http://{SBX_HOST}", "x@TEST260606", None, "https"),
         (f"https://{SBX_HOST}:8443", "x@TEST260606", None, "not an allowlisted"),
         (f"https://user:pw@{SBX_HOST}", "x@TEST260606", None, "credentials"),
-        (SBX_URL, "x@Production", None, "only TEST"),
+        (SBX_URL, "x@Production2", None, "refuses tenant"),
+        (SBX_URL, "x@Sandbox", None, "refuses tenant"),
         (SBX_URL, "no-tenant-suffix", None, "cannot tell the tenant"),
         (SBX_URL, "x@TEST260606", "Production", "does not match"),
+        (SBX_URL, "x@Production", "TEST260606", "does not match"),
     ],
 )
 def test_sbx_refuses(url, client_id, tenant, needle):
@@ -74,15 +88,27 @@ def test_sbx_refuses(url, client_id, tenant, needle):
 
 def test_session_auth_uses_company():
     ok = AcumaticaConfig(base_url=SBX_URL, auth={
-        "type": "session", "username": "u", "password": "p", "company": "TEST260606"})
-    assert profile.check_sbx_target(ok)[1] == "TEST260606"
-    bad = ok.model_copy(update={"auth": ok.auth.model_copy(update={"company": "Production"})})
-    with pytest.raises(profile.ProfileError, match="only TEST"):
+        "type": "session", "username": "u", "password": "p", "company": "Production"})
+    assert profile.check_sbx_target(ok)[1] == "Production"
+    bad = ok.model_copy(update={"auth": ok.auth.model_copy(update={"company": "Sandbox"})})
+    with pytest.raises(profile.ProfileError, match="refuses tenant"):
         profile.check_sbx_target(bad)
+
+
+def test_production_tenant_rule_does_not_depend_on_check_order():
+    # Direct check of the tenant rule: Production needs an allowlisted, non-production host.
+    allowed = profile.sandbox_hosts()
+    assert profile._sbx_tenant_allowed(SBX_HOST, allowed, "Production")
+    assert not profile._sbx_tenant_allowed("hallboys.acumatica.com", allowed, "Production")
+    assert not profile._sbx_tenant_allowed(
+        "hallboys.acumatica.com", allowed + ("hallboys.acumatica.com",), "Production")
+    assert not profile._sbx_tenant_allowed("other.acumatica.com", allowed, "Production")
+    assert profile._sbx_tenant_allowed("other.acumatica.com", allowed, "TEST1")
 
 
 def test_sandbox_hosts_override_and_production_never_allowed(monkeypatch):
     monkeypatch.setenv("ACU_SANDBOX_HOSTS", "hallboys-sandbox-27-1.acumatica.com")
+    # The override replaces the default list, so the 26-2 host's Production is refused.
     with pytest.raises(profile.ProfileError, match="not an allowlisted"):
         profile.check_sbx_target(_cfg())
     profile.check_sbx_target(_cfg(url="https://hallboys-sandbox-27-1.acumatica.com"))
@@ -148,15 +174,15 @@ def test_web_refuses_production_under_sbx():
 
 def test_web_starts_on_sandbox_with_banner():
     proc = _import_web({"ATTDOWN_PROFILE": "sbx", "ACU_URL": SBX_URL,
-                        "ACU_CLIENT_ID": "x@TEST260606", "ACU_TENANT": "TEST260606"})
+                        "ACU_CLIENT_ID": "x@Production", "ACU_TENANT": "Production"})
     assert proc.returncode == 0, proc.stderr
     banner, folder = proc.stdout.strip().splitlines()
-    assert SBX_HOST in banner and "TEST260606" in banner
+    assert SBX_HOST in banner and "Production" in banner
     # ~/Downloads/attdown-sbx, ~/attdown-sbx-downloads or ./downloads-sbx (no ~/Downloads on CI)
     assert "-sbx" in folder
 
 
-def test_cli_refuses_non_test_tenant(tmp_path, monkeypatch):
+def test_cli_refuses_disallowed_tenant(tmp_path, monkeypatch):
     from typer.testing import CliRunner
 
     from attdown.cli import app
@@ -166,12 +192,12 @@ def test_cli_refuses_non_test_tenant(tmp_path, monkeypatch):
     cfg = tmp_path / "c.yaml"
     cfg.write_text(
         f"acumatica:\n  base_url: {SBX_URL}\n  auth:\n"
-        "    type: oauth_client_credentials\n    client_id: x@Production\n"
+        "    type: oauth_client_credentials\n    client_id: x@Sandbox\n"
         "    client_secret: s\noutput: file:///tmp/x\n"
     )
     result = CliRunner().invoke(app, ["--profile", "sbx", "entities", "--config", str(cfg)])
     assert result.exit_code == 2, result.output
-    assert "only TEST" in result.output
+    assert "refuses tenant" in result.output
 
 
 # ---- read-only invariant ------------------------------------------------------

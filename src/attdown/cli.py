@@ -88,8 +88,8 @@ console = Console()
 def main(
     profile: str = typer.Option(
         "default", "--profile", "-p", envvar="ATTDOWN_PROFILE",
-        help="default | sbx. sbx loads .env.sbx and refuses any non-sandbox host "
-             "or non-TEST tenant.",
+        help="default | sbx. sbx loads .env.sbx and refuses any non-sandbox host, "
+             "or a tenant other than Production or TEST*.",
     ),
 ) -> None:
     """AttDown4Acumatica — bulk download attachments from any Acumatica entity."""

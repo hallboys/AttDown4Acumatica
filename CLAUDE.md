@@ -178,7 +178,7 @@ Users need to configure these *in Acumatica*:
 | `ATTDOWN_ENV_FILE` | Alternate path to `.env` |
 | `HTTPS_ONLY` | `true` sets `Secure` on the session cookie |
 | `ATTDOWN_PROFILE` | `default` or `sbx`; same as `attdown --profile`. `sbx` loads `.env.sbx` |
-| `ACU_TENANT` | sbx only: declared tenant; must equal the client ID's `@Tenant` and start with `TEST` |
+| `ACU_TENANT` | sbx only: declared tenant; must equal the client ID's `@Tenant`, and be `Production` (sandbox host only) or start with `TEST` |
 | `ACU_SANDBOX_HOSTS` | sbx only: comma-separated sandbox host allowlist (replaces the default) |
 | `UI_USER` / `UI_PASS` | Legacy Basic auth — unused since OAuth landed; do not re-introduce |
 
@@ -256,7 +256,8 @@ Standing profile for re-testing reads on each Acumatica upgrade sandbox (README
 - `src/attdown/profile.py` holds the guard. Under `sbx`:
   - the host must be in `ACU_SANDBOX_HOSTS`, or in `DEFAULT_SANDBOX_HOSTS`, and must be `https`;
   - production hosts are always refused;
-  - the tenant comes from the client ID's `@Tenant` suffix (or `company` for session auth) and must start with `TEST`;
+  - the tenant comes from the client ID's `@Tenant` suffix (or `company` for session auth) and must be `Production` or start with `TEST`;
+  - `Production` is allowed only because the host already passed the sandbox-host check. A SaaS sandbox keeps live's tenant name, client IDs and usernames, so the host pin is the only thing separating sandbox `Production` from live `Production` (same rule as hbh-app-kit D37). Never relax the host checks;
   - `ACU_TENANT`, if set, must match.
 - `AcumaticaClient` pins every request to the sandbox host under `sbx`, including absolute file hrefs.
 - The CLI's `--profile` callback picks `.env.sbx`. `serve`, `run` and `entities` refuse at startup. The web app checks again at import and in every `_cfg()` call.

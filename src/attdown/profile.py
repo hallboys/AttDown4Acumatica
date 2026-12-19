@@ -6,9 +6,16 @@
     No extra checks. Whatever ``ACU_URL`` / ``config.yaml`` point at.
 
 ``sbx``
-    Upgrade-sandbox profile. Pinned to an allowlisted sandbox host and a
-    ``TEST*`` tenant; anything else is refused before a single request is
-    sent. Selected with ``attdown --profile sbx ...`` or ``ATTDOWN_PROFILE=sbx``.
+    Upgrade-sandbox profile. Pinned to an allowlisted sandbox host, on that
+    host's ``Production`` tenant or a ``TEST*`` tenant; anything else is
+    refused before a single request is sent. Selected with
+    ``attdown --profile sbx ...`` or ``ATTDOWN_PROFILE=sbx``.
+
+An Acumatica SaaS sandbox is a whole-site copy of live, so its ``Production``
+tenant has the same name, client IDs and usernames as live ``Production``. Only
+the host tells them apart, which is why ``Production`` is accepted solely
+together with an allowlisted sandbox host and never on a production host
+(same rule as hbh-app-kit decision D37).
 
 The sandbox host list is configuration, not code: ``ACU_SANDBOX_HOSTS``
 (comma-separated bare hosts) replaces ``DEFAULT_SANDBOX_HOSTS``. Production
@@ -37,6 +44,10 @@ DEFAULT_SANDBOX_HOSTS: tuple[str, ...] = ("hallboys-sandbox-26-2.acumatica.com",
 PRODUCTION_HOSTS: frozenset[str] = frozenset({"hallboys.acumatica.com"})
 
 TEST_TENANT_PREFIX = "TEST"
+
+# The sandbox copy keeps live's tenant name. Allowed under sbx only on a host
+# that passed the sandbox-host check (never a production host).
+SANDBOX_PRODUCTION_TENANT = "Production"
 
 
 class ProfileError(RuntimeError):
@@ -87,7 +98,8 @@ def _auth_tenant(cfg: AcumaticaConfig) -> tuple[str | None, str]:
 
 
 def check_sbx_target(cfg: AcumaticaConfig, tenant: str | None = None) -> tuple[str, str]:
-    """Raise ProfileError unless cfg targets an allowlisted sandbox host and a TEST tenant.
+    """Raise ProfileError unless cfg targets an allowlisted sandbox host, on its
+    Production tenant or a TEST* tenant.
 
     `tenant` is the operator's declared tenant (ACU_TENANT); optional, but if
     given it must match what the auth config implies. Returns (host, tenant).
@@ -119,11 +131,27 @@ def check_sbx_target(cfg: AcumaticaConfig, tenant: str | None = None) -> tuple[s
             f"sbx profile: ACU_TENANT={declared!r} does not match the {source} "
             f"({auth_tenant!r})."
         )
-    if not auth_tenant.upper().startswith(TEST_TENANT_PREFIX):
+    if not _sbx_tenant_allowed(netloc, allowed, auth_tenant):
         raise ProfileError(
-            f"sbx profile refuses tenant {auth_tenant!r}: only {TEST_TENANT_PREFIX}* tenants."
+            f"sbx profile refuses tenant {auth_tenant!r}: only {SANDBOX_PRODUCTION_TENANT} "
+            f"(on a sandbox host) or {TEST_TENANT_PREFIX}* tenants."
         )
     return netloc, auth_tenant
+
+
+def _sbx_tenant_allowed(netloc: str, allowed: tuple[str, ...], tenant: str) -> bool:
+    if tenant.upper().startswith(TEST_TENANT_PREFIX):
+        return True
+    # Production only on an allowlisted sandbox host. The host checks above
+    # already guarantee this; re-checked here so the tenant rule never depends
+    # on the order of the checks.
+    host = netloc.split(":", 1)[0]
+    return (
+        tenant.lower() == SANDBOX_PRODUCTION_TENANT.lower()
+        and netloc in allowed
+        and netloc not in PRODUCTION_HOSTS
+        and host not in PRODUCTION_HOSTS
+    )
 
 
 def enforce(cfg: AcumaticaConfig, tenant: str | None = None) -> None:
